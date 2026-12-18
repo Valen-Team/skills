@@ -24,8 +24,8 @@ each question with probabilities over the candidates you supplied:
 
 Valen-Decision-1.5 also answers **`bbox`** questions about an image: a box `[x1, y1, x2, y2]`
 normalized to 0–1, a `point` `[x, y]` and a `confidence`. The hosted API, the native weights
-loaded through Transformers (`model.predict`) and the ONNX bundles loaded through the SDKs'
-`Valen.local(...)` all answer them.
+loaded through Transformers (`model.predict`), the ONNX bundles loaded through the SDKs'
+`Valen.local(...)`, the GGUF custom runtime 0.2.0, and the vLLM / SGLang serving plugins all answer them.
 
 Both API protocols run the same model. **System One** (`POST /v1/systemone`) keys questions by
 ID. **Decisions** (`POST /v1/decisions`) uses a question list. Pick the one that matches the
@@ -39,7 +39,8 @@ against Jev. The field names differ:
 | Yes/no type | `noul`, optional `criteria: {"true": "...", "false": "..."}` | `predicate` |
 | Choice | `choice`, `criteria: {value: description}` | `choice`, `choices: [{value, description}]` |
 | Score | `score`, `criteria: [lowest, ..., highest]` | `score`, `levels: [{label, description}]` |
-| Answer fields | `noul`; `choice` + `probabilities`; `score` + `probabilities` | `probability`; `choice` + `probabilities`; `score` + `probabilities` |
+| Bbox | `bbox`, optional `image` index | `bbox`, optional `image` index |
+| Answer fields | `noul`; `choice` + `probabilities`; `score` + `probabilities`; `bbox` + `point` + `confidence` | `probability`; `choice` + `probabilities`; `score` + `probabilities`; `bbox` + `point` + `confidence` |
 
 The hosted endpoints accept, per request, **one image**, **up to 8 questions**, up to 16 candidates
 per question, criteria of up to 300 characters each and instructions of up to 2,000 characters.
@@ -102,13 +103,13 @@ docs are unreachable, use the protocol table above, or read the types in the ins
 | In-process Python or JavaScript, CPU or GPU, text / images / video, `bbox` questions | ONNX through `Valen.local(...)` in the SDK (`valen-sdk` 0.5.1, `@valen-team/sdk` 0.4.0) with the Valen-Decision-1.5 bundles `Valen-Team/Valen-Decision-1.5-{0.8B,2B,4B,9B,27B}-ONNX`, variants `fp32` and `q8-mlp` on CPU, `cuda-fp16` on NVIDIA GPUs (Python) and, for 0.8B, `web-portable` for browser WebGPU (JavaScript); `bbox` questions use `Bbox` (Python) or `bbox(...)` (JavaScript) |
 | A local HTTP service on CPU, `bbox` on image requests | `valen serve` from the Python SDK, or the Valen-Decision-1.5 GGUF models (`Valen-Team/Valen-Decision-1.5-{0.8B,2B,4B,9B,27B}-GGUF`, Q8_0 for every size, F32 up to 9B) with the Valen custom llama.cpp runtime 0.2.0; Valen-Decision-1.0 GGUF files also run on Ollama |
 | Native Valen-Decision-1.5 weights on your own GPU, any of the five sizes, `bbox` questions | Transformers: `AutoModel.from_pretrained("Valen-Team/Valen-Decision-1.5-0.8B", trust_remote_code=True, dtype="auto", attn_implementation="sdpa")`, then `model.predict` |
-| An existing NVIDIA serving stack | The vLLM or SGLang plugin |
+| An existing NVIDIA serving stack (`bbox` questions included on 1.5) | The vLLM or SGLang plugin |
 
 Both hosted endpoints serve `/v1/systemone`, `/v1/decisions` and `/v1/models`; the SDK's
 `Valen.remote(...)` takes the base URL with `/v1` appended.
 
 Start with 0.8B locally and 2B on the hosted API, then compare 2B and 4B on the user's own cases;
-9B and 27B run from the native weights. The hosted endpoints serve Valen-Decision-1.5 0.8B, 2B and
+9B and 27B run self-hosted from the native weights, ONNX bundles, or GGUF runtime 0.2.0. The hosted endpoints serve Valen-Decision-1.5 0.8B, 2B and
 4B, and each response names the model that answered (`model`, such as `Valen-Decision-1.5-2B`).
 `GET /v1/models` on the hosted endpoints also lists models that are not Valen; use the IDs that
 start with `valen-` (`valen-0.8b`, `valen-2b`, `valen-4b`). Send an explicit `User-Agent` header;
@@ -235,10 +236,11 @@ endpoints take up to 8 questions per request; send a second request with the sam
 being returned?" and read the second answer only when the first is yes. The second question needs
 no "if" clause; code handles the condition.
 
-**Keep a request's question set and order stable.** Valen places all questions of a request in one
-causal sequence, so the other questions and their order can shift an answer. Later questions
-barely move earlier ones (shifts under 0.01 in tests), so put the most important, most stable
-question first. Freeze the set and order you validated, and revalidate the
+**Keep a request's question set and order stable.** Valen compiles all questions of a request into
+one shared-state sequence (in Valen-Decision-1.5, full-attention layers use `bbox_blocks`
+block-bidirectional attention across shared non-box questions while linear-attention layers remain
+causal), so the other questions and their order can still shift an answer slightly. Put the most
+important, most stable question first. Freeze the set and order you validated, and revalidate the
 questions after any you add, remove, reword or reorder. Split into separate requests when:
 
 - code needs one answer to build the next state or candidates;
